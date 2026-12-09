@@ -187,6 +187,8 @@ namespace SoLoud
 		unsigned int mDelaySamples;
 		// When looping, start playing from this time
 		time mLoopPoint;
+		// Status of the most recent loop point validation
+		result mLoopPointStatus;
 
 		// Get N samples from the stream to the buffer. Report samples written.
 		virtual unsigned int getAudio(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize) = 0;
@@ -198,6 +200,9 @@ namespace SoLoud
 		virtual result rewind();
 		// Get information. Returns 0 by default.
 		virtual float getInfo(unsigned int aInfoKey);
+		// Validate a loop point for this instance. Rejects non-finite and
+		// out-of-range positions. Audio sources can extend this validation.
+		virtual result validateLoopPoint(time aLoopPoint);
 	};
 
 	class Soloud;
@@ -271,6 +276,8 @@ namespace SoLoud
 		int mColliderData;
 		// When looping, start playing from this time
 		time mLoopPoint;
+		// Status of the most recent loop point validation
+		result mLoopPointStatus;
 
 		// CTor
 		AudioSource();
@@ -302,10 +309,16 @@ namespace SoLoud
 		// Set behavior for inaudible sounds
 		void setInaudibleBehavior(bool aMustTick, bool aKill);
 
-		// Set time to jump to when looping
+		// Set time to jump to when looping. Invalid points are rejected.
 		void setLoopPoint(time aLoopPoint);
+		// Set time to jump to when looping and report validation errors.
+		result setLoopPointEx(time aLoopPoint);
+		// Get the status of the most recent loop point validation.
+		result getLoopPointStatus() const;
 		// Get current loop point value
 		time getLoopPoint();
+		// Validate a loop point against this source's sample rate and length.
+		virtual result validateLoopPoint(time aLoopPoint);
 
 		// Set filter. Set to NULL to clear the filter.
 		virtual void setFilter(unsigned int aFilterId, Filter *aFilter);

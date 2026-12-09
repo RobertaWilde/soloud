@@ -26,6 +26,7 @@ freely, subject to the following restrictions:
 #define SOLOUD_WAV_H
 
 #include "soloud.h"
+#include "soloud_looppoint.h"
 
 struct stb_vorbis;
 
@@ -40,10 +41,15 @@ namespace SoLoud
 		Wav *mParent;
 		unsigned int mOffset;
 	public:
+		LoopPoint mLoopPointSplicer;
+		bool mLoopPointConfigured;
+		time mConfiguredLoopPoint;
 		WavInstance(Wav *aParent);
 		virtual unsigned int getAudio(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize);
+		virtual result seek(time aSeconds, float *aScratch, unsigned int aScratchSize);
 		virtual result rewind();
 		virtual bool hasEnded();
+		virtual result validateLoopPoint(time aLoopPoint);
 	};
 
 	class Wav : public AudioSource
@@ -56,6 +62,7 @@ namespace SoLoud
 	public:
 		float *mData;
 		unsigned int mSampleCount;
+		bool mDataValid;
 
 		Wav();
 		virtual ~Wav();
@@ -65,6 +72,8 @@ namespace SoLoud
 		result loadRawWave8(unsigned char *aMem, unsigned int aLength, float aSamplerate = 44100.0f, unsigned int aChannels = 1);
 		result loadRawWave16(short *aMem, unsigned int aLength, float aSamplerate = 44100.0f, unsigned int aChannels = 1);
 		result loadRawWave(float *aMem, unsigned int aLength, float aSamplerate = 44100.0f, unsigned int aChannels = 1, bool aCopy = false, bool aTakeOwnership = true);
+		result validateAudioData() const;
+		virtual result validateLoopPoint(time aLoopPoint);
 
 		virtual AudioSourceInstance *createInstance();
 		time getLength();

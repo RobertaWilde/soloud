@@ -180,9 +180,21 @@ namespace SoLoud
 
 	void Soloud::setLoopPoint(handle aVoiceHandle, time aLoopPoint)
 	{
+		setLoopPointEx(aVoiceHandle, aLoopPoint);
+	}
+
+	result Soloud::setLoopPointEx(handle aVoiceHandle, time aLoopPoint)
+	{
+		result res = SO_NO_ERROR;
 		FOR_ALL_VOICES_PRE
-			mVoice[ch]->mLoopPoint = aLoopPoint;
+			result singleResult = mVoice[ch]->validateLoopPoint(aLoopPoint);
+			mVoice[ch]->mLoopPointStatus = singleResult;
+			if (singleResult == SO_NO_ERROR)
+				mVoice[ch]->mLoopPoint = aLoopPoint;
+			else
+				res = singleResult;
 		FOR_ALL_VOICES_POST
+		return res;
 	}
 
 	void Soloud::setLooping(handle aVoiceHandle, bool aLooping)

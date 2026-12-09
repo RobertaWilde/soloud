@@ -35,7 +35,9 @@ namespace SoLoud
 		DLL_NOT_FOUND     = 4, // DLL not found, or wrong DLL
 		OUT_OF_MEMORY     = 5, // Out of memory
 		NOT_IMPLEMENTED   = 6, // Feature not implemented
-		UNKNOWN_ERROR     = 7  // Other error
+		UNKNOWN_ERROR     = 7,  // Other error
+		LOOP_POINT_INVALID = 8, // Loop point is empty, outside the source, or otherwise invalid
+		CORRUPT_AUDIO_FRAME = 9 // Audio data contains non-finite samples
 	};
 };
 #endif

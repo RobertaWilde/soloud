@@ -35,30 +35,208 @@ freely, subject to the following restrictions:
 
 namespace SoLoud
 {
+	static bool wavSampleFinite(float aValue)
+	{
+		return aValue >= -3.402823466e+38f && aValue <= 3.402823466e+38f;
+	}
+
+	static bool wavSamplesValid(const float *aData, unsigned int aLength)
+	{
+		unsigned int i;
+		for (i = 0; i < aLength; i++)
+		{
+			if (!wavSampleFinite(aData[i]))
+				return false;
+		}
+		return true;
+	}
+
+	static unsigned int loopStartFrame(time aLoopPoint, float aSampleRate)
+	{
+		double frame = floor(aLoopPoint * (double)aSampleRate + 0.5);
+		if (frame < 0)
+			return 0;
+		if (frame > 4294967294.0)
+			return ~0u;
+		return (unsigned int)frame;
+	}
+
 	WavInstance::WavInstance(Wav *aParent)
 	{
 		mParent = aParent;
 		mOffset = 0;
+		mLoopPointConfigured = false;
+		mConfiguredLoopPoint = 0;
 	}
 
 	unsigned int WavInstance::getAudio(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize)
-	{		
-		if (mParent->mData == NULL)
-			return 0;
-
-		unsigned int dataleft = mParent->mSampleCount - mOffset;
-		unsigned int copylen = dataleft;
-		if (copylen > aSamplesToRead)
-			copylen = aSamplesToRead;
-
-		unsigned int i;
-		for (i = 0; i < mChannels; i++)
+	{
+		if (mParent == NULL || mParent->mData == NULL || !mParent->mDataValid)
 		{
-			memcpy(aBuffer + i * aBufferSize, mParent->mData + mOffset + i * mParent->mSampleCount, sizeof(float) * copylen);
+			mLoopPointStatus = CORRUPT_AUDIO_FRAME;
+			return 0;
 		}
 
-		mOffset += copylen;
-		return copylen;
+		unsigned int end = mParent->mSampleCount;
+		if (end == 0)
+			return 0;
+
+		bool looping = (mFlags & AudioSourceInstance::LOOPING) != 0;
+		unsigned int loopStart = 0;
+		unsigned int fadeFrames = 0;
+		unsigned int fadeStart = end;
+
+		if (looping)
+		{
+			result loopResult = validateLoopPoint(mLoopPoint);
+			if (loopResult != SO_NO_ERROR)
+			{
+				mLoopPointStatus = loopResult;
+				looping = false;
+				mFlags &= ~AudioSourceInstance::LOOPING;
+			}
+			else
+			{
+				loopStart = loopStartFrame(mLoopPoint, mParent->mBaseSamplerate);
+				if (!mLoopPointConfigured || mConfiguredLoopPoint != mLoopPoint)
+				{
+					loopResult = mLoopPointSplicer.configure(
+						mParent->mBaseSamplerate, mChannels, loopStart, end,
+						LoopPoint::MAX_FADE_FRAMES);
+					if (loopResult == SO_NO_ERROR)
+					{
+						mConfiguredLoopPoint = mLoopPoint;
+						mLoopPointConfigured = true;
+					}
+					else
+					{
+						mLoopPointStatus = loopResult;
+						looping = false;
+						mFlags &= ~AudioSourceInstance::LOOPING;
+					}
+				}
+				if (looping)
+				{
+					fadeFrames = mLoopPointSplicer.getFadeFrames();
+					fadeStart = end - fadeFrames;
+					mLoopPointStatus = SO_NO_ERROR;
+				}
+			}
+		}
+
+		unsigned int written = 0;
+		while (written < aSamplesToRead)
+		{
+			if (mOffset >= end)
+			{
+				if (!looping)
+					break;
+				mOffset = loopStart + fadeFrames;
+				mLoopCount++;
+			}
+
+			if (!looping || mOffset < loopStart)
+			{
+				unsigned int limit = looping ? loopStart : end;
+				if (mOffset > limit)
+					limit = end;
+				unsigned int copy = limit - mOffset;
+				if (copy > aSamplesToRead - written)
+					copy = aSamplesToRead - written;
+				if (copy == 0)
+					break;
+
+				unsigned int c;
+				for (c = 0; c < mChannels; c++)
+				{
+					memcpy(aBuffer + c * aBufferSize + written,
+						mParent->mData + c * mParent->mSampleCount + mOffset,
+						sizeof(float) * copy);
+				}
+				mOffset += copy;
+				written += copy;
+				continue;
+			}
+
+			if (mOffset < fadeStart)
+			{
+				unsigned int copy = fadeStart - mOffset;
+				if (copy > aSamplesToRead - written)
+					copy = aSamplesToRead - written;
+				if (copy == 0)
+					break;
+
+				unsigned int c;
+				for (c = 0; c < mChannels; c++)
+				{
+					memcpy(aBuffer + c * aBufferSize + written,
+						mParent->mData + c * mParent->mSampleCount + mOffset,
+						sizeof(float) * copy);
+				}
+				mOffset += copy;
+				written += copy;
+				continue;
+			}
+
+			unsigned int fadeOffset = mOffset - fadeStart;
+			unsigned int copy = end - mOffset;
+			if (copy > fadeFrames - fadeOffset)
+				copy = fadeFrames - fadeOffset;
+			if (copy > aSamplesToRead - written)
+				copy = aSamplesToRead - written;
+			if (copy == 0)
+			{
+				mOffset = end;
+				continue;
+			}
+
+			unsigned int c;
+			for (c = 0; c < mChannels; c++)
+			{
+				float *tail = aBuffer + c * aBufferSize + written;
+				memcpy(tail, mParent->mData + c * mParent->mSampleCount + mOffset,
+					sizeof(float) * copy);
+				mLoopPointSplicer.spliceChannel(tail,
+					mParent->mData + c * mParent->mSampleCount + loopStart,
+					fadeOffset, copy);
+			}
+			mOffset += copy;
+			written += copy;
+		}
+		return written;
+	}
+
+	result WavInstance::seek(time aSeconds, float *aScratch, unsigned int aScratchSize)
+	{
+		(void)aScratch;
+		(void)aScratchSize;
+		if (mParent == NULL || mParent->mData == NULL ||
+			!(aSeconds >= 0) || !(mSamplerate > 0))
+			return INVALID_PARAMETER;
+
+		double frame = floor(aSeconds * (double)mSamplerate + 0.5);
+		if (frame < 0 || frame > mParent->mSampleCount)
+			return INVALID_PARAMETER;
+		mOffset = (unsigned int)frame;
+		mStreamPosition = aSeconds;
+		return SO_NO_ERROR;
+	}
+
+	result WavInstance::validateLoopPoint(time aLoopPoint)
+	{
+		result res = AudioSourceInstance::validateLoopPoint(aLoopPoint);
+		if (res != SO_NO_ERROR)
+			return res;
+		if (mParent == NULL || mParent->mData == NULL ||
+			mParent->mSampleCount == 0 || mParent->mBaseSamplerate <= 0)
+			return LOOP_POINT_INVALID;
+		if (!mParent->mDataValid)
+			return CORRUPT_AUDIO_FRAME;
+
+		double frame = floor(aLoopPoint * (double)mParent->mBaseSamplerate + 0.5);
+		if (frame >= (double)mParent->mSampleCount)
+			return LOOP_POINT_INVALID;
+		return SO_NO_ERROR;
 	}
 
 	result WavInstance::rewind()
@@ -70,6 +248,8 @@ namespace SoLoud
 
 	bool WavInstance::hasEnded()
 	{
+		if (mParent == NULL || mParent->mData == NULL || !mParent->mDataValid)
+			return 1;
 		if (!(mFlags & AudioSourceInstance::LOOPING) && mOffset >= mParent->mSampleCount)
 		{
 			return 1;
@@ -81,6 +261,7 @@ namespace SoLoud
 	{
 		mData = NULL;
 		mSampleCount = 0;
+		mDataValid = false;
 	}
 	
 	Wav::~Wav()
@@ -102,7 +283,8 @@ namespace SoLoud
 
 		drwav_uint64 samples = decoder.totalPCMFrameCount;
 
-		if (!samples)
+		if (!samples || decoder.channels == 0 ||
+			decoder.channels > MAX_CHANNELS)
 		{
 			drwav_uninit(&decoder);
 			return FILE_LOAD_FAILED;
@@ -127,7 +309,17 @@ namespace SoLoud
 				}
 			}
 		}
+		if (!wavSamplesValid(mData, mSampleCount * decoder.channels))
+		{
+			drwav_uninit(&decoder);
+			delete[] mData;
+			mData = NULL;
+			mSampleCount = 0;
+			mDataValid = false;
+			return FILE_LOAD_FAILED;
+		}
 		drwav_uninit(&decoder);
+		mDataValid = true;
 
 		return SO_NO_ERROR;
 	}
@@ -146,6 +338,11 @@ namespace SoLoud
         stb_vorbis_info info = stb_vorbis_get_info(vorbis);
 		mBaseSamplerate = (float)info.sample_rate;
         int samples = stb_vorbis_stream_length_in_samples(vorbis);
+		if (samples <= 0 || info.channels <= 0)
+		{
+			stb_vorbis_close(vorbis);
+			return FILE_LOAD_FAILED;
+		}
 
 		if (info.channels > MAX_CHANNELS)
 		{
@@ -176,6 +373,16 @@ namespace SoLoud
 		}
         stb_vorbis_close(vorbis);
 
+		if (!wavSamplesValid(mData, mSampleCount * mChannels))
+		{
+			delete[] mData;
+			mData = NULL;
+			mSampleCount = 0;
+			mDataValid = false;
+			return FILE_LOAD_FAILED;
+		}
+		mDataValid = true;
+
 		return 0;
 	}
 
@@ -191,6 +398,12 @@ namespace SoLoud
 		drmp3_uint64 samples = drmp3_get_pcm_frame_count(&decoder);
 
 		if (!samples)
+		{
+			drmp3_uninit(&decoder);
+			return FILE_LOAD_FAILED;
+		}
+
+		if (decoder.channels == 0 || decoder.channels > MAX_CHANNELS)
 		{
 			drmp3_uninit(&decoder);
 			return FILE_LOAD_FAILED;
@@ -216,7 +429,17 @@ namespace SoLoud
 				}
 			}
 		}
+		if (!wavSamplesValid(mData, mSampleCount * decoder.channels))
+		{
+			drmp3_uninit(&decoder);
+			delete[] mData;
+			mData = NULL;
+			mSampleCount = 0;
+			mDataValid = false;
+			return FILE_LOAD_FAILED;
+		}
 		drmp3_uninit(&decoder);
+		mDataValid = true;
 
 		return SO_NO_ERROR;
 	}
@@ -232,7 +455,8 @@ namespace SoLoud
 
 		drflac_uint64 samples = decoder->totalPCMFrameCount;
 
-		if (!samples)
+		if (!samples || decoder->channels == 0 ||
+			decoder->channels > MAX_CHANNELS)
 		{
 			drflac_close(decoder);
 			return FILE_LOAD_FAILED;
@@ -259,6 +483,15 @@ namespace SoLoud
 			}
 		}
 		drflac_close(decoder);
+		if (!wavSamplesValid(mData, mSampleCount * mChannels))
+		{
+			delete[] mData;
+			mData = NULL;
+			mSampleCount = 0;
+			mDataValid = false;
+			return FILE_LOAD_FAILED;
+		}
+		mDataValid = true;
 
 		return SO_NO_ERROR;
 	}
@@ -269,6 +502,7 @@ namespace SoLoud
 		mData = 0;
 		mSampleCount = 0;
 		mChannels = 1;
+		mDataValid = false;
         int tag = aReader->read32();
 		if (tag == MAKEDWORD('O','g','g','S')) 
         {
@@ -344,7 +578,9 @@ namespace SoLoud
 
 	result Wav::loadRawWave8(unsigned char *aMem, unsigned int aLength, float aSamplerate, unsigned int aChannels)
 	{
-		if (aMem == 0 || aLength == 0 || aSamplerate <= 0 || aChannels < 1)
+		if (aMem == 0 || aLength == 0 || !(aSamplerate > 0) ||
+			aChannels < 1 || aChannels > MAX_CHANNELS ||
+			aLength % aChannels != 0)
 			return INVALID_PARAMETER;
 		stop();
 		delete[] mData;
@@ -355,12 +591,15 @@ namespace SoLoud
 		unsigned int i;
 		for (i = 0; i < aLength; i++)
 			mData[i] = ((signed)aMem[i] - 128) / (float)0x80;
+		mDataValid = true;
 		return SO_NO_ERROR;
 	}
 
 	result Wav::loadRawWave16(short *aMem, unsigned int aLength, float aSamplerate, unsigned int aChannels)
 	{
-		if (aMem == 0 || aLength == 0 || aSamplerate <= 0 || aChannels < 1)
+		if (aMem == 0 || aLength == 0 || !(aSamplerate > 0) ||
+			aChannels < 1 || aChannels > MAX_CHANNELS ||
+			aLength % aChannels != 0)
 			return INVALID_PARAMETER;
 		stop();
 		delete[] mData;
@@ -371,13 +610,18 @@ namespace SoLoud
 		unsigned int i;
 		for (i = 0; i < aLength; i++)
 			mData[i] = ((signed short)aMem[i]) / (float)0x8000;
+		mDataValid = true;
 		return SO_NO_ERROR;
 	}
 
 	result Wav::loadRawWave(float *aMem, unsigned int aLength, float aSamplerate, unsigned int aChannels, bool aCopy, bool aTakeOwndership)
 	{
-		if (aMem == 0 || aLength == 0 || aSamplerate <= 0 || aChannels < 1)
+		if (aMem == 0 || aLength == 0 || !(aSamplerate > 0) ||
+			aChannels < 1 || aChannels > MAX_CHANNELS ||
+			aLength % aChannels != 0)
 			return INVALID_PARAMETER;
+		if (!wavSamplesValid(aMem, aLength))
+			return CORRUPT_AUDIO_FRAME;
 		stop();
 		delete[] mData;
 		if (aCopy == true || aTakeOwndership == false)
@@ -392,6 +636,31 @@ namespace SoLoud
 		mSampleCount = aLength / aChannels;
 		mChannels = aChannels;
 		mBaseSamplerate = aSamplerate;
+		mDataValid = true;
+		return SO_NO_ERROR;
+	}
+
+	result Wav::validateAudioData() const
+	{
+		if (mData == NULL || mSampleCount == 0)
+			return LOOP_POINT_INVALID;
+		if (!wavSamplesValid(mData, mSampleCount * mChannels))
+			return CORRUPT_AUDIO_FRAME;
+		return SO_NO_ERROR;
+	}
+
+	result Wav::validateLoopPoint(time aLoopPoint)
+	{
+		result res = AudioSource::validateLoopPoint(aLoopPoint);
+		if (res != SO_NO_ERROR)
+			return res;
+		if (mData == NULL || mSampleCount == 0 || mBaseSamplerate <= 0)
+			return LOOP_POINT_INVALID;
+		if (!mDataValid)
+			return CORRUPT_AUDIO_FRAME;
+		double frame = floor(aLoopPoint * (double)mBaseSamplerate + 0.5);
+		if (frame >= (double)mSampleCount)
+			return LOOP_POINT_INVALID;
 		return SO_NO_ERROR;
 	}
 };

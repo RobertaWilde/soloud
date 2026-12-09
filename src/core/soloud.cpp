@@ -713,7 +713,8 @@ namespace SoLoud
 		case DLL_NOT_FOUND: return "DLL not found, or wrong DLL";
 		case OUT_OF_MEMORY: return "Out of memory";
 		case NOT_IMPLEMENTED: return "Feature not implemented";
-		/*case UNKNOWN_ERROR: return "Other error";*/
+		case LOOP_POINT_INVALID: return "Loop point is empty or outside the source";
+		case CORRUPT_AUDIO_FRAME: return "Audio data contains non-finite samples";
 		}
 		return "Other error";
 	}
@@ -1847,7 +1848,10 @@ namespace SoLoud
 									while (readcount < SAMPLE_GRANULARITY && voice->seek(voice->mLoopPoint, mScratch.mData, mScratchSize) == SO_NO_ERROR)
 									{
 										voice->mLoopCount++;
-										readcount += voice->getAudio(voice->mResampleData[0] + readcount, SAMPLE_GRANULARITY - readcount, SAMPLE_GRANULARITY);
+										int inc = voice->getAudio(voice->mResampleData[0] + readcount, SAMPLE_GRANULARITY - readcount, SAMPLE_GRANULARITY);
+										if (inc == 0)
+											break;
+										readcount += inc;
 									}
 								}
 							}

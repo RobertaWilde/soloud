@@ -86,6 +86,7 @@ namespace SoLoud
 		mBusHandle = ~0u;
 		mLoopCount = 0;
 		mLoopPoint = 0;
+		mLoopPointStatus = SO_NO_ERROR;
 		for (i = 0; i < FILTERS_PER_STREAM; i++)
 		{
 			mFilter[i] = NULL;
@@ -122,6 +123,7 @@ namespace SoLoud
 		mStreamTime = 0.0f;
 		mStreamPosition = 0.0f;
 		mLoopPoint = aSource.mLoopPoint;
+		mLoopPointStatus = aSource.mLoopPointStatus;
 
 		if (aSource.mFlags & AudioSource::SHOULD_LOOP)
 		{
@@ -152,6 +154,13 @@ namespace SoLoud
 	result AudioSourceInstance::rewind()
 	{
 		return NOT_IMPLEMENTED;
+	}
+
+	result AudioSourceInstance::validateLoopPoint(time aLoopPoint)
+	{
+		if (!(aLoopPoint >= 0) || aLoopPoint > 1.0e30)
+			return LOOP_POINT_INVALID;
+		return SO_NO_ERROR;
 	}
 
 	result AudioSourceInstance::seek(double aSeconds, float *mScratch, unsigned int mScratchSize)
@@ -203,6 +212,7 @@ namespace SoLoud
 		mColliderData = 0;
 		mVolume = 1;
 		mLoopPoint = 0;
+		mLoopPointStatus = SO_NO_ERROR;
 	}
 
 	AudioSource::~AudioSource() 
@@ -217,12 +227,38 @@ namespace SoLoud
 
 	void AudioSource::setLoopPoint(time aLoopPoint)
 	{
-		mLoopPoint = aLoopPoint;
+		setLoopPointEx(aLoopPoint);
+	}
+
+	result AudioSource::setLoopPointEx(time aLoopPoint)
+	{
+		result res;
+		if (mSoloud)
+			mSoloud->lockAudioMutex_internal();
+		res = validateLoopPoint(aLoopPoint);
+		if (res == SO_NO_ERROR)
+			mLoopPoint = aLoopPoint;
+		mLoopPointStatus = res;
+		if (mSoloud)
+			mSoloud->unlockAudioMutex_internal();
+		return res;
+	}
+
+	result AudioSource::getLoopPointStatus() const
+	{
+		return mLoopPointStatus;
 	}
 
 	time AudioSource::getLoopPoint()
 	{
 		return mLoopPoint;
+	}
+
+	result AudioSource::validateLoopPoint(time aLoopPoint)
+	{
+		if (!(aLoopPoint >= 0) || aLoopPoint > 1.0e30)
+			return LOOP_POINT_INVALID;
+		return SO_NO_ERROR;
 	}
 
 	void AudioSource::setLooping(bool aLoop)

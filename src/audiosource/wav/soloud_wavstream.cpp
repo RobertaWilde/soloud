@@ -35,6 +35,28 @@ freely, subject to the following restrictions:
 
 namespace SoLoud
 {
+	static bool streamSamplesValid(const float *aData, unsigned int aLength)
+	{
+		unsigned int i;
+		for (i = 0; i < aLength; i++)
+		{
+			if (!(aData[i] >= -3.402823466e+38f &&
+				aData[i] <= 3.402823466e+38f))
+				return false;
+		}
+		return true;
+	}
+
+	static unsigned int streamLoopStartFrame(time aLoopPoint, float aSampleRate)
+	{
+		double frame = floor(aLoopPoint * (double)aSampleRate + 0.5);
+		if (frame < 0)
+			return 0;
+		if (frame > 4294967294.0)
+			return ~0u;
+		return (unsigned int)frame;
+	}
+
 	size_t drflac_read_func(void* pUserData, void* pBufferOut, size_t bytesToRead)
 	{
 		File *fp = (File*)pUserData;
@@ -88,6 +110,8 @@ namespace SoLoud
 		mCodec.mOgg = 0;
 		mCodec.mFlac = 0;
 		mFile = 0;
+		mLoopPointConfigured = false;
+		mConfiguredLoopPoint = 0;
 		if (aParent->mMemFile)
 		{
 			MemoryFile *mf = new MemoryFile();
@@ -238,167 +262,404 @@ namespace SoLoud
 	
 
 	unsigned int WavStreamInstance::getAudio(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize)
-	{			
-		unsigned int offset = 0;
-		float tmp[512 * MAX_CHANNELS];
-		if (mFile == NULL)
+	{
+		if (mFile == NULL || mParent == NULL || mParent->mSampleCount == 0)
 			return 0;
+
+		bool looping = (mFlags & AudioSourceInstance::LOOPING) != 0;
+		unsigned int loopStart = 0;
+		unsigned int fadeFrames = 0;
+		unsigned int end = mParent->mSampleCount;
+
+		if (looping)
+		{
+			prepareLoop_internal(looping, loopStart, fadeFrames);
+			if (!looping)
+				mFlags &= ~AudioSourceInstance::LOOPING;
+		}
+
+		unsigned int fadeStart = end - fadeFrames;
+		unsigned int written = 0;
+		while (written < aSamplesToRead)
+		{
+			if (mOffset >= end)
+			{
+				if (!looping)
+					break;
+				result seekResult = seekFrame_internal(loopStart + fadeFrames);
+				if (seekResult != SO_NO_ERROR)
+				{
+					mLoopPointStatus = seekResult;
+					looping = false;
+					mFlags &= ~AudioSourceInstance::LOOPING;
+					break;
+				}
+				mLoopCount++;
+			}
+
+			if (!looping || mOffset < loopStart)
+			{
+				unsigned int limit = looping ? loopStart : end;
+				if (mOffset > limit)
+					limit = end;
+				unsigned int count = limit - mOffset;
+				if (count > aSamplesToRead - written)
+					count = aSamplesToRead - written;
+				if (count == 0)
+					break;
+				unsigned int got = 0;
+				result readResult = readFrames_internal(
+					aBuffer + written, count, aBufferSize, &got);
+				if (readResult != SO_NO_ERROR)
+				{
+					mLoopPointStatus = readResult;
+					looping = false;
+					mFlags &= ~AudioSourceInstance::LOOPING;
+					break;
+				}
+				mOffset += got;
+				written += got;
+				if (got < count)
+				{
+					mLoopPointStatus = CORRUPT_AUDIO_FRAME;
+					looping = false;
+					mFlags &= ~AudioSourceInstance::LOOPING;
+					break;
+				}
+				continue;
+			}
+
+			if (mOffset < fadeStart)
+			{
+				unsigned int count = fadeStart - mOffset;
+				if (count > aSamplesToRead - written)
+					count = aSamplesToRead - written;
+				if (count == 0)
+					break;
+				unsigned int got = 0;
+				result readResult = readFrames_internal(
+					aBuffer + written, count, aBufferSize, &got);
+				if (readResult != SO_NO_ERROR)
+				{
+					mLoopPointStatus = readResult;
+					looping = false;
+					mFlags &= ~AudioSourceInstance::LOOPING;
+					break;
+				}
+				mOffset += got;
+				written += got;
+				if (got < count)
+				{
+					mLoopPointStatus = CORRUPT_AUDIO_FRAME;
+					looping = false;
+					mFlags &= ~AudioSourceInstance::LOOPING;
+					break;
+				}
+				continue;
+			}
+
+			unsigned int fadeOffset = mOffset - fadeStart;
+			unsigned int count = end - mOffset;
+			if (count > fadeFrames - fadeOffset)
+				count = fadeFrames - fadeOffset;
+			if (count > aSamplesToRead - written)
+				count = aSamplesToRead - written;
+			if (count == 0)
+			{
+				mOffset = end;
+				continue;
+			}
+
+			unsigned int got = 0;
+			result readResult = readFrames_internal(
+				aBuffer + written, count, aBufferSize, &got);
+			if (readResult != SO_NO_ERROR)
+			{
+				mLoopPointStatus = readResult;
+				looping = false;
+				mFlags &= ~AudioSourceInstance::LOOPING;
+				break;
+			}
+			if (got < count)
+			{
+				mLoopPointStatus = CORRUPT_AUDIO_FRAME;
+				looping = false;
+				mFlags &= ~AudioSourceInstance::LOOPING;
+				break;
+			}
+
+			unsigned int c;
+			for (c = 0; c < mChannels; c++)
+			{
+				mLoopPointSplicer.spliceCachedChannel(
+					aBuffer + c * aBufferSize + written,
+					c, fadeOffset, got);
+			}
+			mOffset += got;
+			written += got;
+		}
+		return written;
+	}
+
+	result WavStreamInstance::readFrames_internal(float *aBuffer, unsigned int aFrames,
+		unsigned int aStride, unsigned int *aRead)
+	{
+		if (aBuffer == NULL || aRead == NULL || mFile == NULL)
+			return INVALID_PARAMETER;
+
+		*aRead = 0;
+		float tmp[512 * MAX_CHANNELS];
+		unsigned int offset = 0;
+
 		switch (mParent->mFiletype)
 		{
 		case WAVSTREAM_FLAC:
 			{
-				unsigned int i, j, k;
-
-				for (i = 0; i < aSamplesToRead; i += 512)
+				if (mCodec.mFlac == NULL || mCodec.mFlac->channels > MAX_CHANNELS)
+					return CORRUPT_AUDIO_FRAME;
+				while (offset < aFrames)
 				{
-					unsigned int blockSize = (aSamplesToRead - i) > 512 ? 512 : aSamplesToRead - i;
-					offset += (unsigned int)drflac_read_pcm_frames_f32(mCodec.mFlac, blockSize, tmp);
-
-					for (j = 0; j < blockSize; j++)
-					{
+					unsigned int blockSize = aFrames - offset;
+					if (blockSize > 512)
+						blockSize = 512;
+					unsigned int got = (unsigned int)drflac_read_pcm_frames_f32(
+						mCodec.mFlac, blockSize, tmp);
+					if (got == 0)
+						break;
+					unsigned int j, k;
+					for (j = 0; j < got; j++)
 						for (k = 0; k < mChannels; k++)
-						{
-							aBuffer[k * aSamplesToRead + i + j] = tmp[j * mCodec.mFlac->channels + k];
-						}
-					}
+							aBuffer[k * aStride + offset + j] =
+								tmp[j * mCodec.mFlac->channels + k];
+					offset += got;
 				}
-				mOffset += offset;
-				return offset;
 			}
 			break;
 		case WAVSTREAM_MP3:
 			{
-				unsigned int i, j, k;
-
-				for (i = 0; i < aSamplesToRead; i += 512)
+				if (mCodec.mMp3 == NULL || mCodec.mMp3->channels > MAX_CHANNELS)
+					return CORRUPT_AUDIO_FRAME;
+				while (offset < aFrames)
 				{
-					unsigned int blockSize = (aSamplesToRead - i) > 512 ? 512 : aSamplesToRead - i;
-					offset += (unsigned int)drmp3_read_pcm_frames_f32(mCodec.mMp3, blockSize, tmp);
-
-					for (j = 0; j < blockSize; j++)
-					{
+					unsigned int blockSize = aFrames - offset;
+					if (blockSize > 512)
+						blockSize = 512;
+					unsigned int got = (unsigned int)drmp3_read_pcm_frames_f32(
+						mCodec.mMp3, blockSize, tmp);
+					if (got == 0)
+						break;
+					unsigned int j, k;
+					for (j = 0; j < got; j++)
 						for (k = 0; k < mChannels; k++)
-						{
-							aBuffer[k * aSamplesToRead + i + j] = tmp[j * mCodec.mMp3->channels + k];
-						}
-					}
+							aBuffer[k * aStride + offset + j] =
+								tmp[j * mCodec.mMp3->channels + k];
+					offset += got;
 				}
-				mOffset += offset;
-				return offset;
 			}
-		break;
+			break;
 		case WAVSTREAM_OGG:
 			{
-				if (mOggFrameOffset < mOggFrameSize)
+				while (offset < aFrames)
 				{
-					int b = getOggData(mOggOutputs, aBuffer, aSamplesToRead, aBufferSize, mOggFrameSize, mOggFrameOffset, mChannels);
-					mOffset += b;
-					offset += b;
-					mOggFrameOffset += b;
-				}
-
-				while (offset < aSamplesToRead)
-				{
-					mOggFrameSize = stb_vorbis_get_frame_float(mCodec.mOgg, NULL, &mOggOutputs);
-					mOggFrameOffset = 0;
-					int b = getOggData(mOggOutputs, aBuffer + offset, aSamplesToRead - offset, aBufferSize, mOggFrameSize, mOggFrameOffset, mChannels);
-					mOffset += b;
-					offset += b;
-					mOggFrameOffset += b;
-
-					if (mOffset >= mParent->mSampleCount || b == 0)
+					if (mOggFrameOffset >= mOggFrameSize)
 					{
-						mOffset += offset;
-						return offset;
+						mOggFrameSize = stb_vorbis_get_frame_float(
+							mCodec.mOgg, NULL, &mOggOutputs);
+						mOggFrameOffset = 0;
+						if (mOggFrameSize == 0)
+							break;
 					}
+					int got = getOggData(mOggOutputs,
+						aBuffer + offset, aFrames - offset, aStride,
+						mOggFrameSize, mOggFrameOffset, mChannels);
+					if (got == 0)
+						break;
+					offset += (unsigned int)got;
+					mOggFrameOffset += (unsigned int)got;
 				}
 			}
 			break;
 		case WAVSTREAM_WAV:
 			{
-				unsigned int i, j, k;
-
-				for (i = 0; i < aSamplesToRead; i += 512)
+				if (mCodec.mWav == NULL || mCodec.mWav->channels > MAX_CHANNELS)
+					return CORRUPT_AUDIO_FRAME;
+				while (offset < aFrames)
 				{
-					unsigned int blockSize = (aSamplesToRead - i) > 512 ? 512 : aSamplesToRead - i;
-					offset += (unsigned int)drwav_read_pcm_frames_f32(mCodec.mWav, blockSize, tmp);
-
-					for (j = 0; j < blockSize; j++)
-					{
+					unsigned int blockSize = aFrames - offset;
+					if (blockSize > 512)
+						blockSize = 512;
+					unsigned int got = (unsigned int)drwav_read_pcm_frames_f32(
+						mCodec.mWav, blockSize, tmp);
+					if (got == 0)
+						break;
+					unsigned int j, k;
+					for (j = 0; j < got; j++)
 						for (k = 0; k < mChannels; k++)
-						{
-							aBuffer[k * aSamplesToRead + i + j] = tmp[j * mCodec.mWav->channels + k];
-						}
-					}
+							aBuffer[k * aStride + offset + j] =
+								tmp[j * mCodec.mWav->channels + k];
+					offset += got;
 				}
-				mOffset += offset;
-				return offset;
 			}
 			break;
+		default:
+			return INVALID_PARAMETER;
 		}
-		return aSamplesToRead;
+
+		unsigned int c;
+		for (c = 0; c < mChannels; c++)
+		{
+			if (!streamSamplesValid(aBuffer + c * aStride, offset))
+				return CORRUPT_AUDIO_FRAME;
+		}
+		*aRead = offset;
+		if (offset == 0 && aFrames != 0)
+			return CORRUPT_AUDIO_FRAME;
+		return SO_NO_ERROR;
 	}
+
+	result WavStreamInstance::seekFrame_internal(unsigned int aFrame)
+	{
+		if (mFile == NULL || aFrame > mParent->mSampleCount)
+			return INVALID_PARAMETER;
+
+		bool ok = false;
+		switch (mParent->mFiletype)
+		{
+		case WAVSTREAM_OGG:
+			ok = stb_vorbis_seek(mCodec.mOgg, aFrame) != 0;
+			mOggFrameSize = 0;
+			mOggFrameOffset = 0;
+			mOggOutputs = 0;
+			break;
+		case WAVSTREAM_FLAC:
+			ok = drflac_seek_to_pcm_frame(mCodec.mFlac, aFrame) != 0;
+			break;
+		case WAVSTREAM_MP3:
+			ok = drmp3_seek_to_pcm_frame(mCodec.mMp3, aFrame) != 0;
+			break;
+		case WAVSTREAM_WAV:
+			ok = drwav_seek_to_pcm_frame(mCodec.mWav, aFrame) != 0;
+			break;
+		default:
+			return INVALID_PARAMETER;
+		}
+		if (!ok)
+			return CORRUPT_AUDIO_FRAME;
+
+		mOffset = aFrame;
+		mStreamPosition = aFrame / (double)mBaseSamplerate;
+		return SO_NO_ERROR;
+	}
+
+	result WavStreamInstance::prepareLoop_internal(bool &aLooping,
+		unsigned int &aLoopStart, unsigned int &aFadeFrames)
+	{
+		result res = validateLoopPoint(mLoopPoint);
+		if (res != SO_NO_ERROR)
+		{
+			mLoopPointStatus = res;
+			aLooping = false;
+			return res;
+		}
+
+		aLoopStart = streamLoopStartFrame(mLoopPoint, mParent->mBaseSamplerate);
+		if (!mLoopPointConfigured || mConfiguredLoopPoint != mLoopPoint)
+		{
+			res = mLoopPointSplicer.configure(mParent->mBaseSamplerate,
+				mChannels, aLoopStart, mParent->mSampleCount,
+				LoopPoint::MAX_FADE_FRAMES);
+			if (res != SO_NO_ERROR)
+			{
+				mLoopPointStatus = res;
+				aLooping = false;
+				return res;
+			}
+
+			unsigned int fadeFrames = mLoopPointSplicer.getFadeFrames();
+			if (fadeFrames > 0)
+			{
+				unsigned int savedOffset = mOffset;
+				float head[LoopPoint::MAX_FADE_FRAMES * MAX_CHANNELS];
+				unsigned int got = 0;
+
+				res = seekFrame_internal(aLoopStart);
+				if (res == SO_NO_ERROR)
+				{
+					res = readFrames_internal(head,
+						fadeFrames, LoopPoint::MAX_FADE_FRAMES, &got);
+				}
+				if (res == SO_NO_ERROR && got != fadeFrames)
+					res = CORRUPT_AUDIO_FRAME;
+				if (res == SO_NO_ERROR)
+				{
+					res = mLoopPointSplicer.captureHead(
+						head, LoopPoint::MAX_FADE_FRAMES,
+						mParent->mBaseSamplerate);
+				}
+
+				result restoreResult = seekFrame_internal(savedOffset);
+				if (restoreResult != SO_NO_ERROR)
+					res = restoreResult;
+				if (res != SO_NO_ERROR)
+				{
+					mLoopPointStatus = res;
+					aLooping = false;
+					return res;
+				}
+			}
+
+			mConfiguredLoopPoint = mLoopPoint;
+			mLoopPointConfigured = true;
+		}
+
+		aFadeFrames = mLoopPointSplicer.getFadeFrames();
+		mLoopPointStatus = SO_NO_ERROR;
+		return SO_NO_ERROR;
+	}
+
 
 	result WavStreamInstance::seek(double aSeconds, float* mScratch, unsigned int mScratchSize)
 	{
-		if (mCodec.mOgg)
-		{
-			int pos = (int)floor(mBaseSamplerate * aSeconds);
-			stb_vorbis_seek(mCodec.mOgg, pos);
-			// Since the position that we just sought to might not be *exactly*
-			// the position we asked for, we're re-calculating the position just
-			// for the sake of correctness.
-			mOffset = stb_vorbis_get_sample_offset(mCodec.mOgg);
-			double newPosition = float(mOffset / mBaseSamplerate);
-			mStreamPosition = newPosition;
-			return 0;
-		}
-		else {
-			return AudioSourceInstance::seek(aSeconds, mScratch, mScratchSize);
-		}
+		(void)mScratch;
+		(void)mScratchSize;
+		if (mFile == NULL || !(aSeconds >= 0) || !(mSamplerate > 0))
+			return INVALID_PARAMETER;
+		double frame = floor(aSeconds * (double)mSamplerate + 0.5);
+		if (frame < 0 || frame > mParent->mSampleCount)
+			return INVALID_PARAMETER;
+		return seekFrame_internal((unsigned int)frame);
 	}
 
 	result WavStreamInstance::rewind()
 	{
-		switch (mParent->mFiletype)
-		{
-		case WAVSTREAM_OGG:
-			if (mCodec.mOgg)
-			{
-				stb_vorbis_seek_start(mCodec.mOgg);
-			}
-			break;
-		case WAVSTREAM_FLAC:
-			if (mCodec.mFlac)
-			{
-				drflac_seek_to_pcm_frame(mCodec.mFlac, 0);
-			}
-			break;
-		case WAVSTREAM_MP3:
-			if (mCodec.mMp3)
-			{
-				drmp3_seek_to_pcm_frame(mCodec.mMp3, 0);
-			}
-			break;
-		case WAVSTREAM_WAV:
-			if (mCodec.mWav)
-			{
-				drwav_seek_to_pcm_frame(mCodec.mWav, 0);
-			}
-			break;
-		}
-		mOffset = 0;
-		mStreamPosition = 0.0f;
-		return 0;
+		if (mFile == NULL)
+			return INVALID_PARAMETER;
+		return seekFrame_internal(0);
 	}
 
 	bool WavStreamInstance::hasEnded()
 	{
+		if (mParent == NULL || mFile == NULL)
+			return 1;
 		if (mOffset >= mParent->mSampleCount)
 		{
 			return 1;
 		}
 		return 0;
+	}
+
+	result WavStreamInstance::validateLoopPoint(time aLoopPoint)
+	{
+		result res = AudioSourceInstance::validateLoopPoint(aLoopPoint);
+		if (res != SO_NO_ERROR)
+			return res;
+		if (mParent == NULL || mParent->mSampleCount == 0 ||
+			mParent->mBaseSamplerate <= 0)
+			return LOOP_POINT_INVALID;
+		double frame = floor(aLoopPoint * (double)mParent->mBaseSamplerate + 0.5);
+		if (frame >= (double)mParent->mSampleCount)
+			return LOOP_POINT_INVALID;
+		return SO_NO_ERROR;
 	}
 
 	WavStream::WavStream()
@@ -428,9 +689,11 @@ namespace SoLoud
 			return FILE_LOAD_FAILED;
 
 		mChannels = decoder.channels;
-		if (mChannels > MAX_CHANNELS)
+		if (mChannels == 0 || mChannels > MAX_CHANNELS ||
+			decoder.totalPCMFrameCount == 0)
 		{
-			mChannels = MAX_CHANNELS;
+			drwav_uninit(&decoder);
+			return FILE_LOAD_FAILED;
 		}
 
 		mBaseSamplerate = (float)decoder.sampleRate;
@@ -461,6 +724,8 @@ namespace SoLoud
 		mFiletype = WAVSTREAM_OGG;
 
 		mSampleCount = samples;
+		if (mSampleCount == 0)
+			return FILE_LOAD_FAILED;
 
 		return 0;
 	}
@@ -474,9 +739,11 @@ namespace SoLoud
 			return FILE_LOAD_FAILED;
 		
 		mChannels = decoder->channels;
-		if (mChannels > MAX_CHANNELS)
+		if (mChannels == 0 || mChannels > MAX_CHANNELS ||
+			decoder->totalPCMFrameCount == 0)
 		{
-			mChannels = MAX_CHANNELS;
+			drflac_close(decoder);
+			return FILE_LOAD_FAILED;
 		}
 
 		mBaseSamplerate = (float)decoder->sampleRate;
@@ -496,12 +763,18 @@ namespace SoLoud
 
 
 		mChannels = decoder.channels;
-		if (mChannels > MAX_CHANNELS)
+		if (mChannels == 0 || mChannels > MAX_CHANNELS)
 		{
-			mChannels = MAX_CHANNELS;
+			drmp3_uninit(&decoder);
+			return FILE_LOAD_FAILED;
 		}
 
 		drmp3_uint64 samples = drmp3_get_pcm_frame_count(&decoder);
+		if (samples == 0)
+		{
+			drmp3_uninit(&decoder);
+			return FILE_LOAD_FAILED;
+		}
 
 		mBaseSamplerate = (float)decoder.sampleRate;
 		mSampleCount = (unsigned int)samples;
@@ -676,5 +949,18 @@ namespace SoLoud
 		if (mBaseSamplerate == 0)
 			return 0;
 		return mSampleCount / mBaseSamplerate;
+	}
+
+	result WavStream::validateLoopPoint(time aLoopPoint)
+	{
+		result res = AudioSource::validateLoopPoint(aLoopPoint);
+		if (res != SO_NO_ERROR)
+			return res;
+		if (mSampleCount == 0 || mBaseSamplerate <= 0)
+			return LOOP_POINT_INVALID;
+		double frame = floor(aLoopPoint * (double)mBaseSamplerate + 0.5);
+		if (frame >= (double)mSampleCount)
+			return LOOP_POINT_INVALID;
+		return SO_NO_ERROR;
 	}
 };

@@ -27,6 +27,7 @@ freely, subject to the following restrictions:
 
 #include <stdio.h>
 #include "soloud.h"
+#include "soloud_looppoint.h"
 
 struct stb_vorbis;
 #ifndef dr_flac_h
@@ -59,12 +60,21 @@ namespace SoLoud
 		unsigned int mOggFrameSize;
 		unsigned int mOggFrameOffset;
 		float **mOggOutputs;
+		LoopPoint mLoopPointSplicer;
+		bool mLoopPointConfigured;
+		time mConfiguredLoopPoint;
+		result readFrames_internal(float *aBuffer, unsigned int aFrames,
+			unsigned int aStride, unsigned int *aRead);
+		result seekFrame_internal(unsigned int aFrame);
+		result prepareLoop_internal(bool &aLooping, unsigned int &aLoopStart,
+			unsigned int &aFadeFrames);
 	public:
 		WavStreamInstance(WavStream *aParent);
 		virtual unsigned int getAudio(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize);
 		virtual result seek(double aSeconds, float* mScratch, unsigned int mScratchSize);
 		virtual result rewind();
 		virtual bool hasEnded();
+		virtual result validateLoopPoint(time aLoopPoint);
 		virtual ~WavStreamInstance();
 	};
 
@@ -98,6 +108,7 @@ namespace SoLoud
 		result loadFileToMem(File *aFile);		
 		virtual AudioSourceInstance *createInstance();
 		time getLength();
+		virtual result validateLoopPoint(time aLoopPoint);
 
 	public:
 		result parse(File *aFile);

@@ -138,6 +138,20 @@ namespace SoLoud
 		return v;
 	}
 
+	result Soloud::getLoopPointStatus(handle aVoiceHandle)
+	{
+		lockAudioMutex_internal();
+		int ch = getVoiceFromHandle_internal(aVoiceHandle);
+		if (ch == -1)
+		{
+			unlockAudioMutex_internal();
+			return LOOP_POINT_INVALID;
+		}
+		result v = mVoice[ch]->mLoopPointStatus;
+		unlockAudioMutex_internal();
+		return v;
+	}
+
 	bool Soloud::getLooping(handle aVoiceHandle)
 	{
 		lockAudioMutex_internal();

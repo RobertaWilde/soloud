@@ -27,6 +27,7 @@ set (TARGET_HEADERS
 	${HEADER_PATH}/soloud_freeverbfilter.h
 	${HEADER_PATH}/soloud_internal.h
 	${HEADER_PATH}/soloud_lofifilter.h
+	${HEADER_PATH}/soloud_looppoint.h
 	${HEADER_PATH}/soloud_misc.h
 	${HEADER_PATH}/soloud_monotone.h
 	${HEADER_PATH}/soloud_noise.h
@@ -64,6 +65,7 @@ set (CORE_SOURCES
 	${CORE_PATH}/soloud_fft_lut.cpp
 	${CORE_PATH}/soloud_file.cpp
 	${CORE_PATH}/soloud_filter.cpp
+	${CORE_PATH}/soloud_looppoint.cpp
 	${CORE_PATH}/soloud_misc.cpp
 	${CORE_PATH}/soloud_queue.cpp
 	${CORE_PATH}/soloud_thread.cpp

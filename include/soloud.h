@@ -329,6 +329,10 @@ namespace SoLoud
 
 		// Set voice loop point value
 		void setLoopPoint(handle aVoiceHandle, time aLoopPoint);
+		// Set voice loop point value and report validation errors
+		result setLoopPointEx(handle aVoiceHandle, time aLoopPoint);
+		// Get the status of the most recent loop point validation for a voice
+		result getLoopPointStatus(handle aVoiceHandle);
 		// Set voice's loop state
 		void setLooping(handle aVoiceHandle, bool aLooping);
 		// Set whether sound should auto-stop when it ends
