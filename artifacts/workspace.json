@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid80375",
+  "B": "/home/dev/feedback/uid80375",
+  "sha": "ae802e212388a4f65629a6e3e1c93f5456dca75b",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "jarikomppa",
+    "repo": "soloud",
+    "sha": "ae802e212388a4f65629a6e3e1c93f5456dca75b"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "soloud",
+    "cloneUrl": "https://github.com/RobertaWilde/soloud.git"
+  },
+  "at": "2026-12-10T22:51:23.004Z"
+}

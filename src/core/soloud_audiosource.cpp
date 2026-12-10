@@ -68,6 +68,7 @@ namespace SoLoud
 	AudioSourceInstance::AudioSourceInstance()
 	{
 		mPlayIndex = 0;
+		mPriority = 0;
 		mFlags = 0;
 		mPan = 0;
 		// Default all volumes to 1.0 so sound behind N mix busses isn't super quiet.
@@ -116,6 +117,7 @@ namespace SoLoud
 	void AudioSourceInstance::init(AudioSource &aSource, int aPlayIndex)
 	{
 		mPlayIndex = aPlayIndex;
+		mPriority = aSource.mPriority;
 		mBaseSamplerate = aSource.mBaseSamplerate;
 		mSamplerate = mBaseSamplerate;
 		mChannels = aSource.mChannels;
@@ -202,6 +204,7 @@ namespace SoLoud
 		mAttenuator = 0;
 		mColliderData = 0;
 		mVolume = 1;
+		mPriority = 0;
 		mLoopPoint = 0;
 	}
 
@@ -213,6 +216,16 @@ namespace SoLoud
 	void AudioSource::setVolume(float aVolume)
 	{
 		mVolume = aVolume;
+	}
+
+	void AudioSource::setPriority(unsigned int aPriority)
+	{
+		mPriority = aPriority;
+	}
+
+	unsigned int AudioSource::getPriority() const
+	{
+		return mPriority;
 	}
 
 	void AudioSource::setLoopPoint(time aLoopPoint)

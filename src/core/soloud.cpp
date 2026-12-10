@@ -26,6 +26,7 @@ freely, subject to the following restrictions:
 #include <stdlib.h>
 #include <math.h> // sin
 #include <float.h> // _controlfp
+#include <algorithm>
 #include "soloud_internal.h"
 #include "soloud_thread.h"
 #include "soloud_fft.h"
@@ -53,6 +54,50 @@ freely, subject to the following restrictions:
 
 namespace SoLoud
 {
+	struct ActiveVoiceSorter
+	{
+		Soloud *mSoloud;
+
+		ActiveVoiceSorter(Soloud *aSoloud) : mSoloud(aSoloud)
+		{
+		}
+
+		bool operator()(unsigned int aVoiceA, unsigned int aVoiceB) const
+		{
+			AudioSourceInstance *a = mSoloud->mVoice[aVoiceA];
+			AudioSourceInstance *b = mSoloud->mVoice[aVoiceB];
+			bool aMustLive = (a->mFlags & (AudioSourceInstance::INAUDIBLE_TICK | AudioSourceInstance::PROTECTED)) != 0;
+			bool bMustLive = (b->mFlags & (AudioSourceInstance::INAUDIBLE_TICK | AudioSourceInstance::PROTECTED)) != 0;
+
+			if (aMustLive != bMustLive)
+			{
+				return aMustLive;
+			}
+			if (a->mPriority != b->mPriority)
+			{
+				return a->mPriority > b->mPriority;
+			}
+			if (a->mOverallVolume != b->mOverallVolume)
+			{
+				return a->mOverallVolume > b->mOverallVolume;
+			}
+			return a->mPlayIndex < b->mPlayIndex;
+		}
+	};
+
+	inline bool voiceOrderedBefore(const AudioSourceInstance *aVoice, unsigned int aPriority, float aVolume, unsigned int aPlayIndex)
+	{
+		if (aVoice->mPriority != aPriority)
+		{
+			return aVoice->mPriority > aPriority;
+		}
+		if (aVoice->mOverallVolume != aVolume)
+		{
+			return aVoice->mOverallVolume > aVolume;
+		}
+		return aVoice->mPlayIndex < aPlayIndex;
+	}
+
 	AlignedFloatBuffer::AlignedFloatBuffer()
 	{
 		mBasePtr = 0;
@@ -1981,7 +2026,7 @@ namespace SoLoud
 			{
 				mActiveVoice[candidates] = i;
 				candidates++;
-				if (mVoice[i]->mFlags & AudioSourceInstance::INAUDIBLE_TICK)
+				if (mVoice[i]->mFlags & (AudioSourceInstance::INAUDIBLE_TICK | AudioSourceInstance::PROTECTED))
 				{
 					mActiveVoice[candidates - 1] = mActiveVoice[mustlive];
 					mActiveVoice[mustlive] = i;
@@ -1999,56 +2044,55 @@ namespace SoLoud
 			return;
 		}
 
-		mActiveVoiceCount = mMaxActiveVoices;
-
+		ActiveVoiceSorter sorter(this);
 		if (mustlive >= mMaxActiveVoices)
 		{
-			// Oopsie. Well, nothing to sort, since the "must live" voices already
-			// ate all our active voice slots.
-			// This is a potentially an error situation, but we have no way to report
-			// error from here. And asserting could be bad, too.
+			std::sort(mActiveVoice, mActiveVoice + mustlive, sorter);
+			mActiveVoiceCount = mMaxActiveVoices;
+			mapResampleBuffers_internal();
 			return;
 		}
 
-		// If we get this far, there's nothing to it: we'll have to sort the voices to find the most audible.
-
-		// Iterative partial quicksort:
+		// Iterative partial quicksort: keep the highest priority regular voices.
 		int left = 0, stack[24], pos = 0, right;
 		int len = candidates - mustlive;
 		unsigned int *data = mActiveVoice + mustlive;
-		int k = mActiveVoiceCount;
-		for (;;) 
-		{                                 
-			for (; left + 1 < len; len++) 
-			{                
-				if (pos == 24) len = stack[pos = 0]; 
+		int k = mMaxActiveVoices - mustlive;
+		for (;;)
+		{
+			for (; left + 1 < len; len++)
+			{
+				if (pos == 24) len = stack[pos = 0];
 				int pivot = data[left];
-				float pivotvol = mVoice[pivot]->mOverallVolume;
-				stack[pos++] = len;      
-				for (right = left - 1;;) 
+				AudioSourceInstance *pivotVoice = mVoice[pivot];
+				stack[pos++] = len;
+				for (right = left - 1;;)
 				{
-					do 
+					do
 					{
 						right++;
-					} 
-					while (mVoice[data[right]]->mOverallVolume > pivotvol);
+					}
+					while (voiceOrderedBefore(mVoice[data[right]], pivotVoice->mPriority, pivotVoice->mOverallVolume, pivotVoice->mPlayIndex));
 					do
 					{
 						len--;
 					}
-					while (pivotvol > mVoice[data[len]]->mOverallVolume);
-					if (right >= len) break;       
+					while (voiceOrderedBefore(pivotVoice, mVoice[data[len]]->mPriority, mVoice[data[len]]->mOverallVolume, mVoice[data[len]]->mPlayIndex));
+					if (right >= len) break;
 					int temp = data[right];
 					data[right] = data[len];
 					data[len] = temp;
-				}                        
+				}
 			}
-			if (pos == 0) break;         
+			if (pos == 0) break;
 			if (left >= k) break;
-			left = len;                  
-			len = stack[--pos];          
-		}	
-		// TODO: should the rest of the voices be flagged INAUDIBLE?
+			left = len;
+			len = stack[--pos];
+		}
+		mActiveVoiceCount = mMaxActiveVoices;
+
+		// Sort only the retained voices so callbacks follow priority and trigger order.
+		std::sort(mActiveVoice, mActiveVoice + mActiveVoiceCount, sorter);
 		mapResampleBuffers_internal();
 	}
 

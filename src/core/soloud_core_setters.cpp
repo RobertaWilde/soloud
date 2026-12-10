@@ -113,7 +113,24 @@ namespace SoLoud
 			{
 				mVoice[ch]->mFlags &= ~AudioSourceInstance::PROTECTED;
 			}
+			mActiveVoiceDirty = true;
 		FOR_ALL_VOICES_POST
+	}
+
+	void Soloud::setPriority(handle aVoiceHandle, unsigned int aPriority)
+	{
+		FOR_ALL_VOICES_PRE
+			if (mVoice[ch]->mPriority != aPriority)
+			{
+				mVoice[ch]->mPriority = aPriority;
+				mActiveVoiceDirty = true;
+			}
+		FOR_ALL_VOICES_POST
+	}
+
+	void Soloud::setVoicePriority(handle aVoiceHandle, unsigned int aPriority)
+	{
+		setPriority(aVoiceHandle, aPriority);
 	}
 
 	void Soloud::setPan(handle aVoiceHandle, float aPan)

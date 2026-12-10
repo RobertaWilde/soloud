@@ -95,6 +95,27 @@ If an invalid handle is given to getRelativePlaySpeed, it will return 1.
 
 \pagebreak
 
+### Soloud.getPriority(), Soloud.setPriority()
+
+These functions can be used to get and set a live voice's playback
+priority. Higher values are kept first when more voices are active than
+SoLoud can mix.
+
+    warning.setPriority(100);
+    int v = soloud.getPriority(h);
+    soloud.setPriority(h, v + 1);
+
+The same value can be set on an audio source, in which case it becomes
+the default for instances created by later play calls:
+
+    warning.setPriority(100);
+    soloud.play(warning);
+
+Voices with the same priority are ordered by volume and then by trigger
+order, with the earliest voice kept first. Protected voices and voices
+that must tick are kept before ordinary voices. The default priority is
+zero. If an invalid handle is given to getPriority, it will return 0.
+
 ### Soloud.getProtectVoice(), Soloud.setProtectVoice()
 
 These functions can be used to get and set a sound's protection state.
@@ -103,11 +124,11 @@ These functions can be used to get and set a sound's protection state.
     if (v) soloud.setProtectVoice(h, 0); // Disable if protected
 
 Normally, if you try to play more sounds than there are voices, SoLoud
-will kill off the oldest playing sound to make room. This will most
-likely be your background music. This can be worked around by protecting
-the sound.
+will kill off the newest playing sound with the lowest priority to make
+room. This will most likely be your background music. This can be worked
+around by protecting the sound.
 
-If all voices are protected, the result will be undefined.
+If all voices are protected, a new unprotected voice cannot be started.
 
 If an invalid handle is given to getProtectChannel, it will return 0.
 

@@ -22,7 +22,7 @@ freely, subject to the following restrictions:
    distribution.
 */
 
-#include "soloud.h"
+#include "soloud_internal.h"
 
 // Getters - return information about SoLoud state
 
@@ -306,11 +306,12 @@ namespace SoLoud
 		return v != 0;
 	}
 
-	int Soloud::findFreeVoice_internal()
+	int Soloud::findFreeVoice_internal(unsigned int aPriority)
 	{
 		int i;
-		unsigned int lowest_play_index_value = 0xffffffff;
-		int lowest_play_index = -1;
+		int lowest_priority_voice = -1;
+		unsigned int lowest_priority = 0xffffffff;
+		unsigned int newest_play_index = 0;
 		
 		// (slowly) drag the highest active voice index down
 		if (mHighestVoice > 0 && mVoice[mHighestVoice - 1] == NULL)
@@ -327,14 +328,22 @@ namespace SoLoud
 				return i;
 			}
 			if (((mVoice[i]->mFlags & AudioSourceInstance::PROTECTED) == 0) && 
-				mVoice[i]->mPlayIndex < lowest_play_index_value)
+				(mVoice[i]->mPriority < lowest_priority ||
+				 (mVoice[i]->mPriority == lowest_priority && mVoice[i]->mPlayIndex > newest_play_index)))
 			{
-				lowest_play_index_value = mVoice[i]->mPlayIndex;
-				lowest_play_index = i;
+				lowest_priority = mVoice[i]->mPriority;
+				newest_play_index = mVoice[i]->mPlayIndex;
+				lowest_priority_voice = i;
 			}
 		}
-		stopVoice_internal(lowest_play_index);
-		return lowest_play_index;
+		if (lowest_priority_voice == -1 || aPriority <= lowest_priority)
+		{
+			// Keep the voices that are already playing; the new voice is less
+			// important or has the same priority and arrived later.
+			return -1;
+		}
+		stopVoice_internal(lowest_priority_voice);
+		return lowest_priority_voice;
 	}
 
 	unsigned int Soloud::getLoopCount(handle aVoiceHandle)
@@ -391,5 +400,24 @@ namespace SoLoud
 		aY = m3dSpeakerPosition[3 * aChannel + 1];
 		aZ = m3dSpeakerPosition[3 * aChannel + 2];
 		return SO_NO_ERROR;
+	}
+
+	unsigned int Soloud::getPriority(handle aVoiceHandle)
+	{
+		lockAudioMutex_internal();
+		int ch = getVoiceFromHandle_internal(aVoiceHandle);
+		if (ch == -1)
+		{
+			unlockAudioMutex_internal();
+			return 0;
+		}
+		unsigned int v = mVoice[ch]->mPriority;
+		unlockAudioMutex_internal();
+		return v;
+	}
+
+	unsigned int Soloud::getVoicePriority(handle aVoiceHandle)
+	{
+		return getPriority(aVoiceHandle);
 	}
 }

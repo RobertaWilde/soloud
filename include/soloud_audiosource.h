@@ -129,6 +129,8 @@ namespace SoLoud
 		virtual ~AudioSourceInstance();
 		// Play index; used to identify instances from handles
 		unsigned int mPlayIndex;
+		// Playback priority. Higher values are kept when voices compete.
+		unsigned int mPriority;
 		// Loop count
 		unsigned int mLoopCount;
 		// Flags; see AudioSourceInstance::FLAGS
@@ -249,6 +251,8 @@ namespace SoLoud
 		unsigned int mChannels;
 		// Sound source ID. Assigned by SoLoud the first time it's played.
 		unsigned int mAudioSourceID;
+		// Default playback priority for instances. Higher values are kept when voices compete.
+		unsigned int mPriority;
 		// 3d min distance
 		float m3dMinDistance;
 		// 3d max distance
@@ -276,6 +280,10 @@ namespace SoLoud
 		AudioSource();
 		// Set default volume for instances
 		void setVolume(float aVolume);
+		// Set default playback priority for instances. Higher values are kept first.
+		void setPriority(unsigned int aPriority);
+		// Get default playback priority for instances
+		unsigned int getPriority() const;
 		// Set the looping of the instances created from this audio source
 		void setLooping(bool aLoop);
 		// Set whether only one instance of this sound should ever be playing at the same time

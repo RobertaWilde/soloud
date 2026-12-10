@@ -335,6 +335,14 @@ namespace SoLoud
 		void setAutoStop(handle aVoiceHandle, bool aAutoStop);
 		// Set current maximum active voice setting
 		result setMaxActiveVoiceCount(unsigned int aVoiceCount);
+		// Set a live voice priority. Higher values are kept first when voices compete.
+		void setPriority(handle aVoiceHandle, unsigned int aPriority);
+		// Alias for setPriority.
+		void setVoicePriority(handle aVoiceHandle, unsigned int aPriority);
+		// Get a live voice priority.
+		unsigned int getPriority(handle aVoiceHandle);
+		// Alias for getPriority.
+		unsigned int getVoicePriority(handle aVoiceHandle);
 		// Set behavior for inaudible sounds
 		void setInaudibleBehavior(handle aVoiceHandle, bool aMustTick, bool aKill);
 		// Set the global volume
@@ -468,8 +476,8 @@ namespace SoLoud
 		void mapResampleBuffers_internal();
 		// Perform mixing for a specific bus
 		void mixBus_internal(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize, float *aScratch, unsigned int aBus, float aSamplerate, unsigned int aChannels, unsigned int aResampler);
-		// Find a free voice, stopping the oldest if no free voice is found.
-		int findFreeVoice_internal();
+		// Find a free voice, or evict the lowest-priority newest voice. Returns -1 if the new voice should be dropped.
+		int findFreeVoice_internal(unsigned int aPriority);
 		// Converts handle to voice, if the handle is valid. Returns -1 if not.
 		int getVoiceFromHandle_internal(handle aVoiceHandle) const;
 		// Converts voice + playindex into handle

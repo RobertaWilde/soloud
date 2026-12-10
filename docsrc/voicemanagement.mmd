@@ -2,8 +2,18 @@
 
 SoLoud supports virtual voices, meaning that you can call play() on
 many more voices than will be actually audible. SoLoud will then 
-sort the voices by their set volume and play the ones that are
-potentially most audible.
+sort the voices by priority and volume and play the ones that are
+potentially most important and audible.
+
+Priority is set per audio source, or per live voice:
+
+    warning.setPriority(100);  // Default for new instances
+    soloud.setPriority(h, 50); // Change a live voice
+
+Higher priority values are kept first. Voices with the same priority
+are ordered by volume and then by trigger order, keeping the earliest
+voice first. The default priority is zero, so existing sounds keep
+their volume-based behavior.
 
 The default behavior for the inaudible voices is to pause, and
 resume when audible again. This is fine for ambiance loops, for
@@ -31,7 +41,8 @@ on is legal, but the sound will just get killed when inaudible.
 ![Active voice selection.](images/virtualvoices)\ 
 
 When gathering the sounds, all voices flagged as "must tick" are
-selected first. All busses are marked as "must tick" by default.
+selected first, followed by protected voices. All busses are marked as
+"must tick" by default.
 If a lot of voices have the flag on, it may become difficult or
 even impossible for SoLoud to pick the loudest voices.
 
@@ -62,4 +73,7 @@ via getVoiceCount():
 By default, SoLoud is configured to handle up to 1024 virtual
 voices. This can be upped to 4095 by editing soloud.h and 
 rebuilding. If even more virtual voices are needed, some
-refactoring is required.
+refactoring is required. When this hard limit is reached, SoLoud
+evicts the newest voice with the lowest priority. If the new voice
+has the same or lower priority, play() returns an invalid handle
+instead of disturbing higher-priority sounds.
