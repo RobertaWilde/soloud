@@ -8,6 +8,7 @@ set (LINK_LIBRARIES)
 # Headers
 set (TARGET_HEADERS
 	${HEADER_PATH}/soloud.h
+	${HEADER_PATH}/soloud_handle_lifecycle.h
 	${HEADER_PATH}/soloud_audiosource.h
 	${HEADER_PATH}/soloud_ay.h
 	${HEADER_PATH}/soloud_bassboostfilter.h
